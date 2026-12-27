@@ -1,0 +1,8 @@
+{
+  "name": "echobuddy",
+  "version": "1.0.0",
+  "description": "Small self-hosted chat with channels, DMs, voice and screen share",
+  "license": "MIT",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": "22.x" }
+}
