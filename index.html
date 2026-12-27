@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>EchoBuddy</title>
+<style>
+:root{--bg:#10231f;--side:#0b1a17;--panel:#17302a;--text:#e8f3ee;--dim:#8fada2;--accent:#ffb454}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;height:100dvh;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit;border:0;border-radius:8px;padding:9px 12px;background:var(--panel)}
+button{cursor:pointer}
+.primary{background:var(--accent);color:#231600;font-weight:700}
+.link{background:none;color:var(--dim);padding:2px 6px;font-size:13px}
+#auth{height:100%;display:grid;place-content:center;gap:10px;width:min(320px,90%);margin:auto}
+#auth h1{margin:0;color:var(--accent);text-align:center}
+#app{display:flex;height:100%}
+nav{width:240px;flex:none;background:var(--side);display:flex;flex-direction:column;overflow-y:auto;padding:10px}
+nav h3{font-size:12px;color:var(--dim);margin:16px 6px 4px;display:flex;justify-content:space-between}
+.row{display:flex;align-items:center}
+.item{flex:1;text-align:left;background:none;padding:6px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item.on{background:var(--panel)}
+.item.unread{font-weight:700;color:var(--accent)}
+.sub{font-size:13px;color:var(--dim);padding-left:28px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#456;margin-right:8px}
+.dot.up{background:#4ade80}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+header{display:flex;gap:8px;align-items:center;padding:10px;border-bottom:1px solid var(--panel)}
+#menu{display:none}
+#callbar{display:flex;gap:8px;padding:8px 10px;background:var(--panel);align-items:center;flex-wrap:wrap}
+#callbar button{background:var(--side)}
+#videos{display:flex;gap:8px;overflow-x:auto;padding:0 10px}
+#videos video{height:180px;margin-top:8px;border-radius:8px;background:#000}
+#log{flex:1;overflow-y:auto;padding:10px}
+.msg{margin-bottom:10px;overflow-wrap:anywhere}
+.msg b{color:var(--accent)}
+.msg small{color:var(--dim);margin-left:8px}
+.msg div{white-space:pre-wrap}
+.msg a{color:#7dd3fc}
+#typing{height:20px;padding:0 12px;font-size:12px;color:var(--dim)}
+form#compose{display:flex;gap:8px;padding:0 10px 10px}
+#input{flex:1;min-width:0;resize:none}
+@media(max-width:700px){
+ nav{position:fixed;inset:0 25% 0 0;width:auto;z-index:2;transform:translateX(-101%);transition:.2s;box-shadow:0 0 30px #000}
+ nav.open{transform:none}
+ #menu{display:block}
+ input,textarea{font-size:16px}
+}
+</style>
+</head>
+<body>
+<form id="auth" hidden>
+  <h1>EchoBuddy</h1>
+  <input name="name" placeholder="Username" autocomplete="username" required>
+  <input name="password" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" required>
+  <input name="invite" placeholder="Invite code (new accounts)" hidden>
+  <button class="primary" value="login">Log in</button>
+  <button value="register">Create account</button>
+  <div id="authError" role="alert"></div>
+</form>
+
+<div id="app" hidden>
+  <nav id="nav">
+    <h3><span>TEXT CHANNELS</span></h3><div id="textList"></div>
+    <h3><span>VOICE CHANNELS</span></h3><div id="voiceList"></div>
+    <button id="addChannel" class="link" hidden>+ Add channel</button>
+    <h3><span>PEOPLE (tap to DM)</span></h3><div id="userList"></div>
+    <div style="margin-top:auto;padding-top:16px"><span id="me"></span> <button id="logout" class="link">Log out</button></div>
+  </nav>
+  <main>
+    <header><button id="menu" aria-label="Menu">☰</button><strong id="title"></strong></header>
+    <div id="callbar" hidden>
+      <span id="callName"></span>
+      <button id="mute">Mute</button>
+      <button id="share">Share screen</button>
+      <button id="leave">Leave</button>
+    </div>
+    <div id="videos"></div>
+    <div id="log"></div>
+    <div id="typing"></div>
+    <form id="compose">
+      <textarea id="input" rows="1" maxlength="2000" placeholder="Message"></textarea>
+      <button class="primary">Send</button>
+    </form>
+  </main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let me, channels = [], users = [], online = [], voicePeople = [], room, sid, events, unread = new Set();
+
+async function api(path, body) {
+  const res = await fetch('/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const out = await res.json().catch(() => ({ error: 'Server unreachable' }));
+  if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status });
+  return out;
+}
+const tell = e => alert(e.message);
+
+/* ---------- login ---------- */
+async function start() {
+  try {
+    const d = await api('me');
+    me = d.user; channels = d.channels; users = d.users;
+  } catch (e) {
+    $('#app').hidden = true; $('#auth').hidden = false;
+    if (e.status === 401) $('[name=invite]').hidden = !(await api('config')).inviteRequired;
+    else $('#authError').textContent = e.message;
+    return;
+  }
+  $('#auth').hidden = true; $('#app').hidden = false;
+  $('#me').textContent = me.name;
+  $('#addChannel').hidden = !me.admin;
+  connect();
+  const first = channels.find(c => c.kind === 'text');
+  if (first) open_('c:' + first.id); else draw();
+}
+$('#auth').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api(e.submitter?.value || 'login', Object.fromEntries(new FormData(e.target)));
+    e.target.reset(); $('#authError').textContent = ''; start();
+  } catch (err) { $('#authError').textContent = err.message; }
+};
+$('#logout').onclick = async () => { leaveCall(); await api('logout', {}); location.reload(); };
+
+/* ---------- live updates ---------- */
+function connect() {
+  events = new EventSource('/api/events');
+  events.onmessage = e => {
+    const { type, data: d } = JSON.parse(e.data);
+    if (type === 'hello') { // (re)connected: refresh, and drop any stale call
+      if (sid) { leaveCall(); api('me').then(x => { channels = x.channels; users = x.users; draw(); }); if (room) open_(room); }
+      sid = d.sid;
+    }
+    if (type === 'state') { channels = d.channels; users = d.users; if (call && !channels.some(c => c.id === call)) leaveCall(); if (room?.startsWith('c:') && !channels.some(c => 'c:' + c.id === room)) { const f = channels.find(c => c.kind === 'text'); if (f) open_('c:' + f.id); else { room = null; $('#log').replaceChildren(); } } draw(); }
+    if (type === 'presence') { online = d.online; voicePeople = d.voice; prunePeers(); draw(); }
+    if (type === 'message') {
+      if (d.room === room) addMessage(d);
+      else { unread.add(d.room); draw(); }
+    }
+    if (type === 'edited') document.getElementById('m' + d.id)?.replaceWith(messageNode(d));
+    if (type === 'deleted') document.getElementById('m' + d.id)?.remove();
+    if (type === 'typing' && d.room === room) {
+      $('#typing').textContent = d.name + ' is typing…';
+      clearTimeout(connect.t); connect.t = setTimeout(() => $('#typing').textContent = '', 3000);
+    }
+    if (type === 'signal') onSignal(d.from, d.signal);
+  };
+  events.onerror = () => { if (events.readyState === EventSource.CLOSED) setTimeout(connect, 5000); };
+}
+
+/* ---------- sidebar ---------- */
+const dmRoom = id => 'd:' + Math.min(me.id, id) + ':' + Math.max(me.id, id);
+const nameOf = id => users.find(u => u.id === id)?.name || '?';
+function item(label, key, click) {
+  return el('button', { className: 'item' + (room === key ? ' on' : '') + (unread.has(key) ? ' unread' : ''), onclick: click }, label);
+}
+function channelRow(c, button) {
+  const row = el('div', { className: 'row' }, button);
+  if (me.admin) row.append(el('button', { className: 'link', title: 'Delete channel', onclick: () => confirm('Delete ' + c.name + ' and its messages?') && api('channel-delete', { id: c.id }).catch(tell) }, '✕'));
+  return row;
+}
+function draw() {
+  $('#textList').replaceChildren(...channels.filter(c => c.kind === 'text').map(c => channelRow(c, item('# ' + c.name, 'c:' + c.id, () => open_('c:' + c.id)))));
+  $('#voiceList').replaceChildren(...channels.filter(c => c.kind === 'voice').flatMap(c => [
+    channelRow(c, item('🔊 ' + c.name, 'v' + c.id, () => joinCall(c.id))),
+    ...voicePeople.filter(p => p.channel === c.id).map(p => el('div', { className: 'sub' }, nameOf(p.user)))
+  ]));
+  $('#userList').replaceChildren(...users.filter(u => u.id !== me.id).map(u => {
+    const b = item(u.name, dmRoom(u.id), () => open_(dmRoom(u.id)));
+    b.prepend(el('span', { className: 'dot' + (online.includes(u.id) ? ' up' : '') }));
+    return el('div', { className: 'row' }, b);
+  }));
+  if (room) {
+    const c = channels.find(c => 'c:' + c.id === room);
+    const other = users.find(u => u.id !== me.id && dmRoom(u.id) === room);
+    $('#title').textContent = c ? '# ' + c.name : '@ ' + (other?.name || '');
+  }
+}
+$('#menu').onclick = () => $('#nav').classList.toggle('open');
+$('#addChannel').onclick = () => {
+  const name = prompt('Channel name'); if (!name) return;
+  api('channel', { name, kind: confirm('Make it a VOICE channel?\nOK = voice, Cancel = text') ? 'voice' : 'text' }).catch(tell);
+};
+
+/* ---------- messages ---------- */
+function linkify(text) {
+  return text.split(/(https?:\/\/[^\s<]+)/g).map((part, i) => i % 2 ? el('a', { href: part, target: '_blank', rel: 'noopener noreferrer' }, part) : part);
+}
+function messageNode(m) {
+  const head = el('span', {}, el('b', {}, m.name), el('small', {}, new Date(m.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) + (m.edited ? ' (edited)' : '')));
+  if (m.userId === me.id) head.append(el('button', { className: 'link', onclick: () => { const body = prompt('Edit message', m.body); if (body) api('edit', { id: m.id, body }).catch(tell); } }, 'edit'));
+  if (m.userId === me.id || me.admin) head.append(el('button', { className: 'link', onclick: () => confirm('Delete message?') && api('delete', { id: m.id }).catch(tell) }, 'delete'));
+  const node = el('div', { className: 'msg', id: 'm' + m.id }, head, el('div', {}, ...linkify(m.body)));
+  node.dataset.id = m.id;
+  return node;
+}
+function addMessage(m) {
+  if (document.getElementById('m' + m.id)) return;
+  const log = $('#log'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  log.append(messageNode(m));
+  if (atBottom || m.userId === me.id) log.scrollTop = log.scrollHeight;
+}
+async function open_(key) {
+  room = key; unread.delete(key); $('#nav').classList.remove('open'); $('#log').replaceChildren(); $('#typing').textContent = ''; draw();
+  const list = await api('messages?room=' + key).catch(tell);
+  if (!list || room !== key) return;
+  const live = [...$('#log').querySelectorAll('.msg')];
+  $('#log').replaceChildren(...list.map(messageNode), ...live.filter(n => !list.some(m => 'm' + m.id === n.id)));
+  if (list.length === 50) olderButton(key);
+  $('#log').scrollTop = $('#log').scrollHeight;
+}
+function olderButton(key) {
+  const b = el('button', { className: 'link', onclick: async () => {
+    const first = $('#log .msg');
+    const list = await api('messages?room=' + key + '&before=' + (first?.dataset.id || 0)).catch(tell);
+    if (!list || room !== key) return;
+    b.after(...list.map(messageNode));
+    if (list.length < 50) b.remove();
+  } }, 'Load older messages');
+  $('#log').prepend(b);
+}
+let lastTyping = 0;
+$('#input').oninput = () => { if (room && Date.now() - lastTyping > 2000) { lastTyping = Date.now(); api('typing', { room }).catch(() => {}); } };
+$('#input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('#compose').requestSubmit(); } };
+$('#compose').onsubmit = async e => {
+  e.preventDefault();
+  const body = $('#input').value.trim(); if (!body || !room) return;
+  $('#input').value = '';
+  try { await api('send', { room, body }); } catch (err) { $('#input').value = body; tell(err); }
+};
+
+/* ---------- voice and screen share (WebRTC, peer to peer) ---------- */
+let call = null, mic = null, screen = null, joining = false;
+const peers = new Map(); // sid -> { pc, polite, ... }
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+const signal = (to, data) => api('signal', { sid, to, signal: data }).catch(() => {});
+
+async function joinCall(id) {
+  if (call === id || joining) return;
+  joining = true;
+  try {
+    leaveCall();
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    call = id;
+    const { peers: others } = await api('voice', { sid, channel: id });
+    others.forEach(p => peer(p, false));
+    $('#callbar').hidden = false;
+    $('#callName').textContent = '🔊 ' + channels.find(c => c.id === id).name;
+    $('#mute').textContent = 'Mute';
+    $('#share').hidden = !navigator.mediaDevices.getDisplayMedia;
+    $('#nav').classList.remove('open');
+  } catch (e) { leaveCall(); alert('Could not join voice: ' + e.message); }
+  finally { joining = false; }
+}
+function peer(id, polite) {
+  if (peers.has(id)) return peers.get(id);
+  const pc = new RTCPeerConnection(ICE);
+  const p = { pc, polite, making: false, ignore: false, chain: Promise.resolve(), audio: new Audio(), video: null };
+  p.audio.autoplay = true;
+  peers.set(id, p);
+  pc.onicecandidate = e => e.candidate && signal(id, { candidate: e.candidate });
+  pc.onnegotiationneeded = async () => {
+    try { p.making = true; await pc.setLocalDescription(); await signal(id, { description: pc.localDescription }); }
+    finally { p.making = false; }
+  };
+  pc.ontrack = ({ track, streams }) => {
+    if (track.kind === 'audio') { p.audio.srcObject = streams[0]; return; }
+    p.video?.remove();
+    p.video = el('video', { autoplay: true, playsInline: true, muted: true, controls: true, srcObject: new MediaStream([track]) });
+    $('#videos').append(p.video);
+    // the sender stopping their share mutes the track
+    track.onmute = () => p.video && (p.video.hidden = true);
+    track.onunmute = () => p.video && (p.video.hidden = false);
+  };
+  mic.getTracks().forEach(t => pc.addTrack(t, mic));
+  screen?.getTracks().forEach(t => pc.addTrack(t, screen));
+  return p;
+}
+function onSignal(from, data) {
+  if (!call) return;
+  const p = peer(from, true), pc = p.pc;
+  p.chain = p.chain.then(async () => {
+    if (data.description) {
+      const clash = data.description.type === 'offer' && (p.making || pc.signalingState !== 'stable');
+      p.ignore = !p.polite && clash;
+      if (p.ignore) return;
+      await pc.setRemoteDescription(data.description);
+      if (data.description.type === 'offer') { await pc.setLocalDescription(); await signal(from, { description: pc.localDescription }); }
+    } else if (data.candidate) {
+      await pc.addIceCandidate(data.candidate).catch(e => { if (!p.ignore) throw e; });
+    }
+  }).catch(console.error);
+}
+function dropPeer(id) { const p = peers.get(id); if (!p) return; p.pc.close(); p.video?.remove(); peers.delete(id); }
+function prunePeers() { for (const id of peers.keys()) if (!voicePeople.some(v => v.sid === id && v.channel === call)) dropPeer(id); }
+function stopShare() {
+  if (!screen) return;
+  const tracks = screen.getTracks(); screen = null;
+  tracks.forEach(t => t.stop());
+  for (const { pc } of peers.values()) pc.getSenders().filter(s => tracks.includes(s.track)).forEach(s => pc.removeTrack(s));
+  $('#share').textContent = 'Share screen';
+}
+function leaveCall() {
+  stopShare();
+  [...peers.keys()].forEach(dropPeer);
+  mic?.getTracks().forEach(t => t.stop()); mic = null;
+  if (call && sid) api('voice', { sid, channel: null }).catch(() => {});
+  call = null;
+  $('#callbar').hidden = true;
+}
+$('#leave').onclick = leaveCall;
+$('#mute').onclick = () => { const t = mic.getAudioTracks()[0]; t.enabled = !t.enabled; $('#mute').textContent = t.enabled ? 'Mute' : 'Unmute'; };
+$('#share').onclick = async () => {
+  if (screen) return stopShare();
+  try { screen = await navigator.mediaDevices.getDisplayMedia({ video: true }); } catch { return; }
+  if (!call) return stopShare();
+  const track = screen.getVideoTracks()[0];
+  track.onended = stopShare;
+  for (const { pc } of peers.values()) pc.addTrack(track, screen);
+  $('#share').textContent = 'Stop sharing';
+};
+
+start();
+</script>
+</body>
+</html>
